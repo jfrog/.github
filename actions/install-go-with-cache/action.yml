@@ -35,6 +35,13 @@ runs:
         go-version-file: ${{ inputs.go-version == '' && steps.fallback.outputs.go-version == '' && inputs.go-version-file || '' }}
         cache: false
 
+    # actions/cache falls back to single-threaded gzip when zstd is not on PATH. It must be
+    # installed before the cache steps: the compression method is part of the cache version.
+    - name: Install zstd if missing
+      if: ${{ runner.os == 'Linux' }}
+      shell: bash
+      run: command -v zstd >/dev/null || sudo -n timeout 120 sh -c 'apt-get update -qq && apt-get install -y -qq zstd' || echo "::notice::zstd not installed, caches stay gzip"
+
     - name: Detect GOMODCACHE path
       id: go-cache-paths
       shell: bash
