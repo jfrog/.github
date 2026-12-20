@@ -9,6 +9,9 @@ inputs:
     default: "go.mod"
   gh_token:
     description: "GitHub Personal Access Token"
+  install-zstd:
+    description: "Install zstd when the runner has none, so actions/cache compresses the Go caches with multi-threaded zstd instead of single-threaded gzip. Best effort: a failed install never fails the job, and the cache falls back to gzip. Set to false to skip."
+    default: "true"
 
 runs:
   using: "composite"
@@ -34,6 +37,74 @@ runs:
         go-version: ${{ inputs.go-version || steps.fallback.outputs.go-version }}
         go-version-file: ${{ inputs.go-version == '' && steps.fallback.outputs.go-version == '' && inputs.go-version-file || '' }}
         cache: false
+
+    # actions/cache compresses with multi-threaded zstd only when a zstd binary is on PATH,
+    # and silently falls back to single-threaded gzip otherwise (about 2 minutes per GB on
+    # a cache miss). The self-hosted Linux and Windows runners have none. This must run
+    # before the cache steps: the compression method is part of the cache version, so a
+    # zstd installed after the restore would never match the cache it saved.
+    # Best effort by design: every path exits 0 and the step is continue-on-error, so a
+    # missing sudo, a blocked mirror or an unknown OS leaves the build on gzip, as before.
+    # The first run after this lands misses the cache once (new version), then hits.
+    - name: Install zstd for faster cache compression
+      if: ${{ inputs.install-zstd == 'true' }}
+      continue-on-error: true
+      shell: bash
+      run: |
+        # Never let this step fail the job.
+        if command -v zstd >/dev/null 2>&1; then
+          echo "zstd already installed: $(zstd --version 2>&1 | head -n 1)"
+          exit 0
+        fi
+
+        # Bound every command: a hung mirror or a held apt lock must not stall the job.
+        bounded() {
+          if command -v timeout >/dev/null 2>&1; then timeout 180 "$@"; else "$@"; fi
+        }
+
+        case "$RUNNER_OS" in
+          Linux)
+            if ! command -v apt-get >/dev/null 2>&1; then
+              echo "::notice title=zstd not installed::No apt-get on this runner; actions/cache will use gzip."
+              exit 0
+            fi
+            if [ "$(id -u)" -eq 0 ]; then
+              SUDO=()
+            elif sudo -n true >/dev/null 2>&1; then
+              SUDO=(sudo -n)
+            else
+              echo "::notice title=zstd not installed::Not root and no passwordless sudo; actions/cache will use gzip."
+              exit 0
+            fi
+            export DEBIAN_FRONTEND=noninteractive
+            # Try the installed package index first and refresh it only when that fails:
+            # saves the apt-get update (about 7 s) on runners whose lists are current.
+            bounded "${SUDO[@]}" apt-get install -y -qq --no-install-recommends zstd >/dev/null 2>&1 \
+              || { bounded "${SUDO[@]}" apt-get update -qq \
+                   && bounded "${SUDO[@]}" apt-get install -y -qq --no-install-recommends zstd; } \
+              || echo "::notice title=zstd not installed::apt-get could not install zstd; actions/cache will use gzip."
+            ;;
+          macOS)
+            # Hosted and tart macOS runners normally have it already (checked above).
+            if command -v brew >/dev/null 2>&1; then
+              HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 NONINTERACTIVE=1 \
+                bounded brew install zstd \
+                || echo "::notice title=zstd not installed::brew could not install zstd; actions/cache will use gzip."
+            else
+              echo "::notice title=zstd not installed::No zstd and no Homebrew; actions/cache will use gzip."
+            fi
+            ;;
+          *)
+            # Windows: there is no package manager every runner is known to have, and
+            # actions/cache needs GNU tar next to zstd. Put zstd in the runner image instead.
+            echo "::notice title=zstd not installed::Not installing zstd on $RUNNER_OS; actions/cache will use gzip."
+            ;;
+        esac
+
+        if command -v zstd >/dev/null 2>&1; then
+          echo "zstd installed: $(zstd --version 2>&1 | head -n 1)"
+        fi
+        exit 0
 
     - name: Detect GOMODCACHE path
       id: go-cache-paths
