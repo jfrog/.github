@@ -40,7 +40,7 @@ runs:
     - name: Install zstd if missing
       if: ${{ runner.os == 'Linux' }}
       shell: bash
-      run: command -v zstd >/dev/null || sudo -n sh -c 'apt-get update -qq && apt-get install -y -qq zstd' || echo "::notice::zstd not installed, caches stay gzip"
+      run: command -v zstd >/dev/null || sudo -n timeout 120 sh -c 'apt-get update -qq && apt-get install -y -qq zstd' || echo "::notice::zstd not installed, caches stay gzip"
 
     - name: Detect GOMODCACHE path
       id: go-cache-paths
